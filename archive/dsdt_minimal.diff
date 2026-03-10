@@ -1,0 +1,85 @@
+--- dsdt_original.dsl
++++ dsdt_minimal.dsl
+@@ -78,7 +78,7 @@
+     Name (FMBL, One)
+     Name (FDTP, 0x02)
+     Name (RCOM, 0xFED98000)
+-    OperationRegion (GNVS, SystemMemory, 0xFFFF0000, 0xAA55)
++    OperationRegion (GNVS, SystemMemory, 0x7A37D000, 0x0362)
+     Field (GNVS, AnyAcc, Lock, Preserve)
+     {
+         OSYS,   16,
+@@ -6735,9 +6735,19 @@
+             Name (_UID, 0x02)  // _UID: Unique ID
+             Name (WHRV, One)
+             Name (AHRV, 0x02)
++            Method (_HID, 0, NotSerialized)
++            {
++                If ((WHRV == One))
++                {
++                    Return (WHID)
++                }
++
++                Return (AHID)
++            }
++
+             Name (_DEP, Package (0x02)  // _DEP: Dependencies
+             {
+-                PEPD,
++                PEPD,
+                 GPO1
+             })
+             Name (SBUF, ResourceTemplate ()
+@@ -7104,6 +7114,16 @@
+             Name (_DDN, "Intel(R) SD Card Controller - 80862296")  // _DDN: DOS Device Name
+             Name (_UID, 0x03)  // _UID: Unique ID
+             Name (WHRV, One)
++            Method (_HID, 0, NotSerialized)
++            {
++                If ((WHRV == One))
++                {
++                    Return (WHID)
++                }
++
++                Return (AHID)
++            }
++
+             Name (CPR0, Package (0x01)
+             {
+                 P33X
+@@ -8610,7 +8630,7 @@
+
+             Device (GPS0)
+             {
+-                Name (YHID, "BCM47521")
++                Name (_HID, "BCM47521")  // _HID: Hardware ID
+                 Name (ZHID, "INT33A2")
+                 Name (_HRV, Zero)  // _HRV: Hardware Revision
+                 Name (UART, One)
+@@ -25828,7 +25848,7 @@
+                 ADBG ("PSOC")
+                 If ((AVBL == One))
+                 {
+-                    Local1 = WIDR /* \_SB_.PCI0.I2C7.WIDR */
++                    Local1 = PSRC ()
+                     Return (Local1)
+                 }
+
+@@ -26951,7 +26971,7 @@
+         }
+     }
+
+-    OperationRegion (FJNV, SystemMemory, 0xFFFF0000, 0xAA55)
++    OperationRegion (FJNV, SystemMemory, 0x7A3D4F18, 0x0362)
+     Scope (\)
+     {
+         Field (FJNV, AnyAcc, Lock, Preserve)
+@@ -27059,7 +27079,7 @@
+         }
+     }
+
+-    OperationRegion (FJRV, SystemMemory, 0xFFFF0000, 0xAA55)
++    OperationRegion (FJRV, SystemMemory, 0x77A70998, 0x0362)
+     Scope (\)
+     {
+         Field (FJRV, AnyAcc, Lock, Preserve)

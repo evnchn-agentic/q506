@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# Fix ELAN touchscreen GPIO Gpio_Light_Mode (pin 77 bit 7) and rebind driver
+
+description="Fix touchscreen GPIO pad register"
+
+depend() {
+    after localmount
+}
+
+start() {
+    ebegin "Fixing touchscreen GPIO Gpio_Light_Mode (pin 77 bit 7)"
+    # Unbind driver first (may fail if not yet bound, that's ok)
+    echo i2c-04F3200A:00 > /sys/bus/i2c/drivers/i2c_hid_acpi/unbind 2>/dev/null
+    # Disable Gpio_Light_Mode to restore interrupt delivery
+    /usr/local/bin/fix_gpio_pad.sh
+    local rc=$?
+    # Rebind driver
+    sleep 0.5
+    echo i2c-04F3200A:00 > /sys/bus/i2c/drivers/i2c_hid_acpi/bind 2>/dev/null
+    eend $rc
+}

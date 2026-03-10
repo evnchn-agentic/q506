@@ -1,0 +1,13 @@
+# Binary BIOS/firmware files
+*.bin
+*.aml
+*.exe
+*.zip
+
+# macOS
+.DS_Store
+
+# Editor
+*.swp
+*.swo
+*~
