@@ -2,7 +2,7 @@
 
 **Fixing a tablet's broken touchscreen — from zero GPIO interrupts to a working Alpine Linux tablet, using an AI agent over SSH and raw MMIO register manipulation.**
 
-> Built through agentic coding with [Claude Code](https://claude.ai/code). The AI operated the tablet remotely via SSH while the human touched the screen on command. The conversations spanned multiple sessions over several days, with multiple context window exhaustions requiring automated summarization.
+> Built through agentic coding with [Claude Code](https://claude.ai/code). The AI operated the tablet remotely via SSH while the human touched the screen on command. The conversations ran 36,000+ lines (96MB) across 3 sessions over several days, with multiple context window exhaustions requiring automated summarization.
 
 ![Fujitsu Q506 tablet running Alpine Linux with a working touchscreen — drawing test in Firefox](photo.jpg)
 
@@ -35,7 +35,27 @@ The fix runs a short shell script at every boot to set one bit in a single MMIO 
 
 ### For other distros
 
-The fix is the same concept — you just need a different init system wrapper (e.g. a systemd unit instead of OpenRC) and `iomem=relaxed` on the kernel cmdline. The script auto-detects the best available memory access tool.
+The fix is the same concept — you just need a different init system wrapper. On **Kubuntu 24.04** (kernel 6.17), `CONFIG_IO_STRICT_DEVMEM` is not set, so `devmem2` works without `iomem=relaxed`. A systemd oneshot service replaces the OpenRC script:
+
+```ini
+# /etc/systemd/system/fix-touchscreen-gpio.service
+[Unit]
+Description=Fix touchscreen GPIO pad register (pin 77 bit 7)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStartPre=-/bin/sh -c "echo i2c-04F3200A:00 > /sys/bus/i2c/drivers/i2c_hid_acpi/unbind"
+ExecStart=/usr/bin/devmem2 0xFED9D810 w 0x50D08281
+ExecStartPost=/bin/sleep 0.5
+ExecStartPost=-/bin/sh -c "echo i2c-04F3200A:00 > /sys/bus/i2c/drivers/i2c_hid_acpi/bind"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+On distros where `CONFIG_IO_STRICT_DEVMEM=y`, add `iomem=relaxed` to the kernel cmdline. The fix script auto-detects the best available memory access tool (`devmem` / `devmem2` / `dd`).
 
 ---
 
@@ -589,6 +609,30 @@ For pin SE77 (`GPIO_ALERT` / `TCH_PAD_INT_N`), the board GPIO table sets `Gpio_L
 
 Until one of these is confirmed, the "why did it break" half of the story remains open. The fix itself — set bit 7 — is proven and understood.
 
+### Phase 14: Kubuntu — A Proper Desktop
+
+Alpine Linux with LXQt was functional but spartan. The user installed **Kubuntu 24.04** (kernel 6.17) for a more polished tablet experience. The touchscreen fix carried over with minor adaptation.
+
+**Touchscreen fix on Kubuntu.** `devmem2` worked without `iomem=relaxed` — Ubuntu's kernel has `CONFIG_IO_STRICT_DEVMEM` unset. Created a systemd oneshot service instead of the Alpine OpenRC script. Verified the fix is not persistent across reboots (register resets to `0x50D08201` on cold boot), confirming the boot service is necessary.
+
+**KDE performance tuning.** The Atom x5 struggles with KDE's default effects. Applied lightweight settings:
+- Compositor disabled by default (toggle with Shift+Alt+F12)
+- `AnimationDurationFactor=0` — all UI animations instant
+- Window shadows disabled (prevents black border artifacts with compositor off)
+- Widget style: `Windows` (flat, cheapest to render)
+- Window decoration: `Plastik` (simple QML)
+- Cursor: `KDE_Classic`
+- HiDPI: scale factor 2
+
+**GTK CSD shadow fix.** With the compositor off, Firefox and other GTK apps render thick black borders — the shadow region becomes opaque without alpha compositing. Fixed by adding `box-shadow: none; margin: 0` to `~/.config/gtk-3.0/gtk.css`.
+
+**Virtual keyboard.** Attempted `maliit-keyboard` (KDE's Virtual Keyboard settings page is Wayland-only, invisible on X11), `onboard` (segfault), and `xvkbd` (too small at HiDPI, steals focus). No usable on-screen keyboard on X11 — would need Wayland.
+
+**Known limitations:**
+- Touch registers as pointer input (`INPUT_PROP_POINTER`), not direct touch (`INPUT_PROP_DIRECT`) in X11 — same on Alpine. Firefox touch test pages reject it. Works as mouse input.
+- Touch polling rate ~24 Hz with irregular gaps up to 116ms — likely Cherry Trail I2C PUNIT semaphore contention. Hardware limitation.
+- Battery gauge (MAX17047 fuel gauge) fails to probe: `no platform data provided`. No battery indicator. ACPI tables don't include required parameters.
+
 ---
 
 ## Technical Deep Dive
@@ -855,6 +899,16 @@ Later (Phase 13 — understanding why):
   ├─ INTSEL conflict check: pin 77 unique (INTSEL=5, no conflict)
   ├─ Reframed: not a BIOS bug, but missing OS driver initialization
   └─ Open: how older kernels (~5.0–5.4) worked without bit 7 — 3 hypotheses remain
+
+Later (Phase 14 — Kubuntu):
+  ├─ Installed Kubuntu 24.04 (kernel 6.17) for a proper desktop
+  ├─ devmem2 works without iomem=relaxed (CONFIG_IO_STRICT_DEVMEM unset)
+  ├─ Created systemd oneshot service for touchscreen fix
+  ├─ KDE performance: compositor off, animations instant, Windows widget style
+  ├─ GTK CSD shadow fix (black borders with compositor off)
+  ├─ Virtual keyboard: maliit/onboard/xvkbd all failed on X11
+  ├─ Touch polling rate ~24 Hz (Cherry Trail I2C PUNIT contention)
+  └─ Battery gauge (MAX17047) won't probe — no platform data in ACPI
 ```
 
 ### Final Cleanup
