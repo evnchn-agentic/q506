@@ -10,7 +10,7 @@
 
 ## TL;DR — For Q506 Owners
 
-Your ELAN touchscreen doesn't work because `Gpio_Light_Mode` (bit 7) is cleared in GPIO pin 77's pad configuration register, putting the pad in a low-power mode that blocks interrupt delivery. The BIOS [intentionally leaves this for the OS driver to set](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) — Windows' Intel GPIO driver does; Linux's `pinctrl-cherryview.c` doesn't. The touchscreen [worked on older kernels](https://url4u.jp/arrows-tab-q506-me-ubuntu-19-04-desktop-install/) (~5.0–5.4) through a mechanism still under investigation. The hardware is fine.
+The kernel never receives an interrupt from your ELAN touchscreen, because the input of its interrupt pin (GPIO 77) reads a constant value. We measured this on one tablet; yours may differ. **We do not know why.** The fix below sets one register bit that makes the pin read "always firing", so the kernel polls the panel about 500 times a second. Touch then works, but it is a workaround: many touch frames are still lost, and the CPU stays a little busy. Details and what is still open: [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling).
 
 ### Quick Fix (Alpine Linux)
 
@@ -70,7 +70,7 @@ The **Fujitsu Stylistic Q506/ME (ARROWS Tab)** is a 2016-era Windows tablet with
 - 4GB RAM, 128GB eMMC
 - Insyde H2O UEFI BIOS
 
-**Root cause:** `Gpio_Light_Mode` (bit 7) of GPIO pin 77's pad register (Cherry Trail Southeast community) is cleared, putting the pad in a low-power "light mode" that degrades the input buffer and prevents the ELAN touch controller's interrupt signal from reaching the GPIO controller. **Confirmed via GRUB `memrw`:** the register reads `0x50D08201` (bit 7 = 0) before the kernel loads on a cold boot. This is **by design** — Intel's [UEFI reference code](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) marks `Gpio_Light_Mode` as `NA` (don't configure) for the touchscreen interrupt pin, deferring it to the OS GPIO driver. Windows' Intel GPIO driver sets this bit during initialization; Linux's `pinctrl-cherryview.c` [has no definition for it](https://github.com/torvalds/linux/blob/master/drivers/pinctrl/intel/pinctrl-cherryview.c) and never sets it. The touchscreen worked on kernels ~5.0–5.4 ([Ubuntu 19.04](https://url4u.jp/arrows-tab-q506-me-ubuntu-19-04-desktop-install/), [Ubuntu 20.04](https://qiita.com/basictomonokai/items/4bd77df086af79942518)); the exact mechanism is still under investigation.
+**Root cause: not found. The fix is a workaround.** On the tablet we tested, the input of pin 77 (the touchscreen's interrupt) read a constant value in every test. As shipped it reads high, so the kernel sees no interrupts. Setting bit 7 (`Gpio_Light_Mode`) makes it read low. The interrupt is "active while low", so the kernel then sees one that never ends and asks the panel for data about 500 times a second. Touch works because the kernel is polling, not because the interrupt line was repaired. Earlier versions of this README said bit 7 "restores interrupt delivery" and that the Linux driver should set it. That was wrong: see [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling).
 
 **The fix:** [`fix_gpio_pad.sh`](fix_gpio_pad.sh) — a POSIX shell script that reads the pad register, sets bit 7, and writes it back. Auto-detects `devmem` / `devmem2` / `dd` as the memory access backend.
 
@@ -89,8 +89,8 @@ The **Fujitsu Stylistic Q506/ME (ARROWS Tab)** is a 2016-era Windows tablet with
                     │       │                              │
                     │  GPIO pin 77 (interrupt)             │
                     │       │                              │
-                    │  BIOS skips bit 7  ──► NO INTERRUPTS │
-                    │  Fix sets bit 7    ──► INTERRUPTS!   │
+                    │  Bit 7 = 0: stuck high ─► no IRQs    │
+                    │  Bit 7 = 1: stuck low ─► ~500 IRQ/s  │
                     │                                      │
                     │  SSH server ◄──────────── WiFi       │
                     └──────────────────┬───────────────────┘
@@ -534,6 +534,8 @@ TinyCore — the archetype of minimal Linux — has neither. So `devmem2` can't 
 
 ### Phase 12: We Were Wrong About Why It Works
 
+> **Corrected in [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling).** The register layout and the table below stand. The explanation (light mode blocks interrupts) does not. "~2000 IRQ/5s" was the clue: that is a constant rate, not a finger.
+
 A code review questioned whether our bit positions matched the documented Cherry Trail register layout. The Linux kernel's `pinctrl-cherryview.c` defines:
 
 - **PMODE** at bits [19:16] (not [11:9] as we assumed)
@@ -569,6 +571,8 @@ Coreboot's "_Bar" suffix (active-low convention) tells us: bit 7 = 0 means light
 The fix is now reduced to its true essence: read the pad register, set `Gpio_Light_Mode` (bit 7), write it back. One bit.
 
 ### Phase 13: Understanding Why — Root Cause Analysis
+
+> **Corrected in [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling).** The register readings and source history stand. The claims that the OS is meant to set bit 7, that Windows does, and that Linux needs a patch are not supported.
 
 With the fix proven and the correct bit identified, the remaining question was: **why is bit 7 cleared, and is this a regression?** Phase 13 investigated this from every angle — BIOS, ACPI, kernel source history, and Intel's design intent.
 
@@ -635,6 +639,44 @@ Alpine Linux with LXQt was functional but spartan. The user installed **Kubuntu 
 
 ---
 
+### Phase 15: We Were Wrong Again — The Fix Is Polling
+
+Phases 12 and 13 blamed bit 7: "light mode" blocks interrupts, Windows sets the bit, Linux forgets to. Later measurements on the same tablet, and register dumps from other machines, do not support that.
+
+**The pin's input never changes.** With the fix applied:
+
+| Interrupt setting | Idle | While drawing on the screen |
+|---|---|---|
+| Active low (stock) | ~500 IRQ/s | ~500 IRQ/s, touch works |
+| Active high | 0 | 0, touch dead |
+| Any edge | 0 | not tested |
+
+The input reads a constant 0 with bit 7 set and a constant 1 with it clear. It did not move even when the panel was sent a HID reset, which it must answer by pulling the line (1.2 million samples, bit 7 set). These are register readings; nobody has put a probe on the wire. Idle reads return all `0xFF`, meaning "nothing to report". So the fix turns a dead interrupt into a poll, and roughly three out of four touch frames are lost on the stock kernel.
+
+**Clear bit 7 is normal.** In public register dumps from other Cherry Trail and Braswell machines, no pin set up as an interrupt input has bit 7 set:
+
+| Machine | Interrupt inputs | With bit 7 set |
+|---|---|---|
+| [Braswell Chromebook](https://bugzilla.kernel.org/show_bug.cgi?id=197953) (includes this same pin 77) | 11 | 0 |
+| [Machine in a 2016 kernel list report](https://lists.openwall.net/linux-kernel/2016/08/17/381) | 3 | 0 |
+
+The Chromebook's keyboard works through such a pin. The one dump we found that uses bit 7 at all, a [Synology DS916+](https://github.com/rylos/synodeb/issues/30), sets it only on SD/eMMC and clock pins, never on a GPIO.
+
+**The Linux pin driver did not change the result.** We compiled the real pin functions from kernels 5.0, 5.4, 5.8, 5.15, 6.5 and 6.17 against a fake register block and fed them this tablet's boot value. All six leave pin 77 at `0x50D08201` / `0x04C00044`. This covers the pin registers only, not the ACPI or interrupt core code.
+
+**Other Q506-family tablets differ.** Before 6.6 the touch driver reset the panel and waited for an interrupt to confirm it, so a boot log shows whether that worked:
+
+| Unit | Kernel | Reset confirmed by interrupt? |
+|---|---|---|
+| [FARQ0600G](https://github.com/linuxwacom/wacom-hid-descriptors/issues/326) | 6.5 | Timed out (`failed to reset device: -61`) |
+| FARQ06001, from the [linuxhw/Dmesg](https://github.com/linuxhw/Dmesg) archive (probe 232F343630) | 5.15 | No failure logged, driver bound |
+
+They also differ in BIOS version and touch panel, so this does not prove a kernel regression. The [Qiita report](https://qiita.com/basictomonokai/items/4bd77df086af79942518) of working touch links an Ubuntu 20.04.2 image, which ships kernel 5.8, not the ~5.4 we assumed.
+
+**Still open:** why the pin is stuck. It could be a pad setting, or a broken or missing connection. One cheap test remains: the pull-up. This pin uses `0xD`, a value that appears in none of the four dumps we checked, and that coreboot's list of pull-ups does not name. If the pull-up is too strong for the panel to pull the line down, a weaker one would give real interrupts. [`probe-int-pin.sh`](probe-int-pin.sh) tries four settings and restores the original. **It has only been run against a simulated register, never on a tablet.**
+
+---
+
 ## Technical Deep Dive
 
 ### Cherry Trail GPIO Pad Configuration
@@ -667,9 +709,9 @@ Pin 77 = Family 5, index 2 → offset `0x5800 + 2×8 = 0x5810`
 ### CHV_PADCTRL0 Bit Fields
 
 ```
-Bits [0]      GPIOTXSTATE          Current output value
-Bits [1]      GPIORXSTATE          Current input value (read-only)
-Bits [7]      Gpio_Light_Mode_Bar  0=light mode (low-power), 1=normal operation
+Bits [0]      GPIORXSTATE          Current input value (read-only)
+Bits [1]      GPIOTXSTATE          Current output value
+Bits [7]      Gpio_Light_Mode_Bar  Named in Intel/coreboot headers; exact effect undocumented
 Bits [10:8]   GPIOCFG              GPIO direction (0=bidir, 1=GPO, 2=GPI, 3=HiZ)
 Bits [15]     GPIOEN               1=GPIO mode enabled
 Bits [19:16]  PMODE                0=GPIO, 1-7=native function modes
@@ -678,9 +720,9 @@ Bits [27:26]  GFCfg                Glitch filter configuration
 Bits [31:28]  INTSEL               APIC interrupt routing
 ```
 
-The critical field is **bit 7 (`Gpio_Light_Mode_Bar`)**. When cleared, the pad operates in a low-power "light mode" that degrades the input buffer, preventing interrupt signals from reaching the GPIO controller. Intel's [UEFI reference code](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) marks this bit as `NA` (leave for OS driver) for the touchscreen interrupt pin — the BIOS intentionally does not set it. Confirmed by reading the register from GRUB before Linux loads (`0x50D08201`, bit 7 = 0). Windows' Intel GPIO driver sets this bit during initialization; Linux's `pinctrl-cherryview.c` has no definition for it and never sets it. This bit is documented in Intel's Braswell UEFI reference code, coreboot, and u-boot, but missing from the Linux kernel.
+The fix changes **bit 7 (`Gpio_Light_Mode_Bar`)**. On this tablet, clearing it makes the input read a constant 1 and setting it makes the input read a constant 0 ([Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling)). Intel's [UEFI reference code](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) marks it `NA` (do not touch) for the touchscreen interrupt pin, and the BIOS leaves it 0 (`0x50D08201`, read from GRUB before Linux loads). Linux's `pinctrl-cherryview.c` has no definition for it.
 
-> **Note:** During the initial investigation (Phases 6-7), bit 7 was misidentified as `GPIOTXDIS` and the fix was believed to be a PMODE change. Phase 12 established the correct register layout and identified `Gpio_Light_Mode` as the true root cause. The Phase 6-7 narrative above preserves the original (incorrect) understanding as it happened.
+> **Note:** During the initial investigation (Phases 6-7), bit 7 was misidentified as `GPIOTXDIS` and the fix was believed to be a PMODE change. Phase 12 established the correct register layout and identified bit 7 as `Gpio_Light_Mode`; Phase 15 showed that setting it is a workaround, not the root cause. The Phase 6-7 narrative above preserves the original (incorrect) understanding as it happened.
 
 ### DSDT Touchscreen Definition (TCS0)
 
@@ -705,9 +747,9 @@ Device (TCS0) {
 
 ### Why doesn't the BIOS set this bit?
 
-**It's by design.** Intel's [UEFI reference code](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) uses a selective-update mechanism for GPIO pad configuration. Each pin's `Gpio_Light_Mode` field can be set to `HIGH`, `LOW`, or `NA` (don't touch). In the [board GPIO tables](https://github.com/mangguo321/Braswell) for Braswell reference boards, the touchscreen interrupt pin (SE77 / `GPIO_ALERT` / `TCH_PAD_INT_N`) has `Gpio_Light_Mode = NA` — the firmware intentionally leaves it at the hardware default (0 = light mode), expecting the OS GPIO driver to set it when ready.
+Because it normally stays clear. Intel's [UEFI reference code](https://github.com/mangguo321/Braswell/blob/master/ChvRefCodePkg/CherryViewSoc/SouthCluster/Include/Library/GpioLib.h) uses a selective-update mechanism for GPIO pad configuration. Each pin's `Gpio_Light_Mode` field can be set to `HIGH`, `LOW`, or `NA` (don't touch). In the [board GPIO tables](https://github.com/mangguo321/Braswell) for Braswell reference boards, the touchscreen interrupt pin (SE77 / `GPIO_ALERT` / `TCH_PAD_INT_N`) has `Gpio_Light_Mode = NA` — the firmware intentionally leaves it at the hardware default (0). An earlier version of this section said the OS is expected to set it later; nothing we found says so.
 
-Only pins where signal integrity matters during early boot (SDMMC data/clock, some camera pins) have `Gpio_Light_Mode` explicitly set to `HIGH` in the BIOS. Everything else is deferred to the OS.
+Only pins where signal integrity matters during early boot (SDMMC data/clock, some camera pins) have `Gpio_Light_Mode` explicitly set to `HIGH` in the BIOS.
 
 From Intel's `BraswellPlatformPkg.dec`: *"BIT7 - GPIO Light Mode. 0 = Disable. 1 = Enable."*
 
@@ -715,7 +757,7 @@ This was confirmed by reading pin 77's register from GRUB (via `insmod memrw; re
 
 | Boot type | PADCTRL0 value | Bit 7 |
 |-----------|---------------|-------|
-| Cold boot (GRUB, before Linux) | `0x50D08201` | 0 (BIOS default — light mode, as designed) |
+| Cold boot (GRUB, before Linux) | `0x50D08201` | 0 (BIOS default) |
 | Warm reboot (GRUB, after Linux ran) | `0x50D0F25D` | 0 (Linux modifies other bits but not bit 7) |
 | Running Linux 6.18 | `0x50D08201` | 0 (driver never sets this bit) |
 | After fix script | `0x50D082xx` with bit 7 set | **1** (working) |
@@ -724,7 +766,7 @@ This was confirmed by reading pin 77's register from GRUB (via `insmod memrw; re
 
 Linux's `pinctrl-cherryview.c` has **no definition for bit 7**. The driver's PADCTRL0 constants cover INTSEL, TERM, PMODE, GPIOEN, GPIOCFG, TXSTATE, and RXSTATE — but skip bit 7 entirely. All PADCTRL0 writes are read-modify-write operations that preserve undefined bits, so if the BIOS doesn't set it, Linux won't either.
 
-Windows' Intel Serial IO GPIO driver (for ACPI device `INT33FF`) presumably sets `Gpio_Light_Mode` during initialization — this is the intended design. The touchscreen works on Windows because Windows implements the full GPIO pad configuration that Intel's architecture expects.
+Clear is also the normal state on other machines ([Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling)), so this is not a missing step in the driver. We never checked what the Windows driver does, and the touchscreen did not work under Windows on this tablet either (Phase 4).
 
 ### What about older kernels?
 
@@ -733,8 +775,8 @@ The touchscreen worked on older kernels without any special configuration:
 | Source | Kernel | Touchscreen |
 |--------|--------|-------------|
 | [url4u.jp blog](https://url4u.jp/arrows-tab-q506-me-ubuntu-19-04-desktop-install/) | ~5.0 (Ubuntu 19.04) | **Working** — no special setup |
-| [Qiita article](https://qiita.com/basictomonokai/items/4bd77df086af79942518) | ~5.4 (Ubuntu 20.04) | **Working** — no special setup |
-| [wacom-hid-descriptors #326](https://github.com/linuxwacom/wacom-hid-descriptors/issues/326) | Later kernel | **Broken** — touch not detected |
+| [Qiita article](https://qiita.com/basictomonokai/items/4bd77df086af79942518) | 5.8 (Ubuntu 20.04.2 image) | **Working** — no special setup |
+| [wacom-hid-descriptors #326](https://github.com/linuxwacom/wacom-hid-descriptors/issues/326) | 6.5 | **Broken** — touch not detected |
 | This repo | 6.18 (Alpine 3.23) | **Broken** — 0 GPIO interrupts |
 
 Source code analysis of `pinctrl-cherryview.c` across all 96 commits between v5.4 and v6.18 confirms that **no version of the driver has ever explicitly set bit 7**. How the touchscreen worked on older kernels remains under investigation — the change may be in `gpiolib-acpi.c`, the ACPI subsystem, or the interrupt delivery path rather than in the pinctrl driver itself.
@@ -781,6 +823,7 @@ Source code analysis of `pinctrl-cherryview.c` across all 96 commits between v5.
 |------|-------------|
 | `fix_gpio_pad.sh` | **The fix** — auto-detects `devmem` / `devmem2` / `dd` fallback |
 | `fix-touchscreen-gpio` | OpenRC boot service to run the fix at startup |
+| `probe-int-pin.sh` | Experiment: can pin 77 deliver real interrupts? Not yet run on hardware (Phase 15) |
 
 ### `archive/` — Dead Ends and Reference
 
@@ -830,6 +873,8 @@ But the hardware pad configuration was wrong at a level these tools don't inspec
 ---
 
 ## Timeline
+
+> Written as it happened. Entries that call bit 7 or "pad misconfiguration" the root cause, or a missing Linux driver step, were withdrawn in [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling).
 
 ```
 Day 1 (Session 1):
@@ -943,6 +988,8 @@ With the touchscreen working and Alpine as the sole OS, focus shifted to making 
 ---
 
 ## Future Work: Upstreaming to the Linux Kernel
+
+> **Do not send this patch.** It rests on the Phase 12/13 explanation, which [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling) withdraws. Setting bit 7 on every GPIO pin could pin working inputs low on other machines; that is what it does to this one. The section is kept as a record.
 
 The userspace `/dev/mem` fix works, but the proper long-term solution is for `pinctrl-cherryview.c` to handle `Gpio_Light_Mode` natively. Intel's UEFI reference code expects the OS GPIO driver to set this bit — Windows does, Linux doesn't. This section documents the research into upstreaming a fix.
 

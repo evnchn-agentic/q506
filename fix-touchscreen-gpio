@@ -11,7 +11,7 @@ start() {
     ebegin "Fixing touchscreen GPIO Gpio_Light_Mode (pin 77 bit 7)"
     # Unbind driver first (may fail if not yet bound, that's ok)
     echo i2c-04F3200A:00 > /sys/bus/i2c/drivers/i2c_hid_acpi/unbind 2>/dev/null
-    # Disable Gpio_Light_Mode to restore interrupt delivery
+    # Set bit 7 so the kernel polls the panel (README Phase 15)
     /usr/local/bin/fix_gpio_pad.sh
     local rc=$?
     # Rebind driver

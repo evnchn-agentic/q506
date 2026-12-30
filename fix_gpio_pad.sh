@@ -3,14 +3,12 @@
 # Sets bit 7 of Cherry Trail Southeast community pin 77's pad register.
 # Requires: iomem=relaxed kernel parameter, root, /dev/mem
 #
-# Bit 7 (Gpio_Light_Mode) is cleared on this pin, putting the pad into
-# "light mode" — a low-power state that disables interrupt delivery from
-# the ELAN touch controller. This is by design: Intel's UEFI reference
-# code marks this bit as NA (leave for OS driver) for touchscreen interrupt
-# pins. Windows' GPIO driver sets it during init; Linux's pinctrl-cherryview
-# doesn't — it has no definition for bit 7. Setting bit 7 disables light
-# mode (active-low), restoring full GPIO operation. Confirmed via GRUB
-# memrw: the BIOS value is 0x50D08201 (bit 7=0) on cold boot.
+# This is a workaround, not a repair. On the tablet we tested, the pin's input
+# reads a constant value: with bit 7 (Gpio_Light_Mode) clear, as the
+# BIOS leaves it (0x50D08201), it reads high and no interrupts arrive.
+# With bit 7 set it reads low, which an active-low interrupt sees as
+# "always firing", so the kernel polls the panel ~500 times a second.
+# See README Phase 15.
 #
 # Auto-detects the best available backend:
 #   1. busybox devmem  (busybox applet, if enabled)
@@ -74,7 +72,7 @@ fi
 
 # --- Write ---
 
-# Set bit 7 — disable Gpio_Light_Mode (active-low: 1 = normal operation)
+# Set bit 7 — the input now reads low, so the kernel polls the panel
 new=$(( val | BIT7 ))
 printf 'Writing: padcfg0=0x%08x bit7=%d\n' "$new" "$(( (new & BIT7) > 0 ))"
 
