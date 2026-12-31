@@ -61,7 +61,7 @@ On distros where `CONFIG_IO_STRICT_DEVMEM=y`, add `iomem=relaxed` to the kernel 
 
 ## What This Is
 
-A complete fix for the Fujitsu Stylistic Q506/ME (ARROWS Tab) tablet's touchscreen, which doesn't work in any operating system despite being fully functional in the BIOS setup menu.
+A working fix for the Fujitsu Stylistic Q506/ME (ARROWS Tab) tablet's touchscreen, which did not work in any operating system we tried on this tablet, although it works in the BIOS setup menu.
 
 The **Fujitsu Stylistic Q506/ME (ARROWS Tab)** is a 2016-era Windows tablet with:
 - Intel Atom x5-Z8550 (Cherry Trail / Braswell SoC)
@@ -634,7 +634,7 @@ Alpine Linux with LXQt was functional but spartan. The user installed **Kubuntu 
 
 **Known limitations:**
 - Touch registers as pointer input (`INPUT_PROP_POINTER`), not direct touch (`INPUT_PROP_DIRECT`) in X11 — same on Alpine. Firefox touch test pages reject it. Works as mouse input.
-- Touch polling rate ~24 Hz with irregular gaps up to 116ms — likely Cherry Trail I2C PUNIT semaphore contention. Hardware limitation.
+- Touch polling rate ~24 Hz with irregular gaps up to 116ms — first blamed on Cherry Trail I2C PUNIT semaphore contention; see [Phase 15](#phase-15-we-were-wrong-again--the-fix-is-polling) for the frames lost to polling.
 - Battery gauge (MAX17047 fuel gauge) fails to probe: `no platform data provided`. No battery indicator. ACPI tables don't include required parameters.
 
 ---
@@ -651,7 +651,7 @@ Phases 12 and 13 blamed bit 7: "light mode" blocks interrupts, Windows sets the 
 | Active high | 0 | 0, touch dead |
 | Any edge | 0 | not tested |
 
-The input reads a constant 0 with bit 7 set and a constant 1 with it clear. It did not move even when the panel was sent a HID reset, which it must answer by pulling the line (1.2 million samples, bit 7 set). These are register readings; nobody has put a probe on the wire. Idle reads return all `0xFF`, meaning "nothing to report". So the fix turns a dead interrupt into a poll, and roughly three out of four touch frames are lost on the stock kernel.
+The input reads a constant 0 with bit 7 set and a constant 1 with it clear. These are register readings; nobody has put a probe on the wire. Idle reads return all `0xFF`, meaning "nothing to report". So the fix turns a dead interrupt into a poll, and roughly three out of four touch frames are lost on the stock kernel.
 
 **Clear bit 7 is normal.** In public register dumps from other Cherry Trail and Braswell machines, no pin set up as an interrupt input has bit 7 set:
 
@@ -673,7 +673,7 @@ The Chromebook's keyboard works through such a pin. The one dump we found that u
 
 They also differ in BIOS version and touch panel, so this does not prove a kernel regression. The [Qiita report](https://qiita.com/basictomonokai/items/4bd77df086af79942518) of working touch links an Ubuntu 20.04.2 image, which ships kernel 5.8, not the ~5.4 we assumed.
 
-**Still open:** why the pin is stuck. It could be a pad setting, or a broken or missing connection. One cheap test remains: the pull-up. This pin uses `0xD`, a value that appears in none of the four dumps we checked, and that coreboot's list of pull-ups does not name. If the pull-up is too strong for the panel to pull the line down, a weaker one would give real interrupts. [`probe-int-pin.sh`](probe-int-pin.sh) tries four settings and restores the original. **It has only been run against a simulated register, never on a tablet.**
+**Still open:** why the pin is stuck. It could be a pad setting, a broken or missing connection, or a panel that never drives the line. One idea we have not tried is a weaker pull-up. This pin uses `0xD`, a value that appears in none of the four dumps we checked, and that coreboot's list of pull-ups does not name. If the pull-up is too strong for the panel to pull the line down, a weaker one would give real interrupts.
 
 ---
 
@@ -794,7 +794,7 @@ Source code analysis of `pinctrl-cherryview.c` across all 96 commits between v5.
 | 3 | hid-generic vs hid-multitouch | Same — wrong layer |
 | 4 | x86_android_tablets module | No DMI match for Fujitsu Q506 |
 | 5 | GPIO sysfs edge override | Driver rebind resets trigger type from ACPI |
-| 6 | DSDT GpioInt trigger change (Level→Edge) | Loaded, but 0 interrupts — pad mode was the issue |
+| 6 | DSDT GpioInt trigger change (Level→Edge) | Loaded, but 0 interrupts (the input never changes, Phase 15) |
 | 7 | Standalone i2c_hid polling module | Too old for kernel 6.18 |
 | 8 | Custom patched kernel module | CRC/signing enforcement blocked loading |
 | 9 | Userspace UHID polling daemon | Worked but fragile; never fully deployed |
@@ -823,7 +823,6 @@ Source code analysis of `pinctrl-cherryview.c` across all 96 commits between v5.
 |------|-------------|
 | `fix_gpio_pad.sh` | **The fix** — auto-detects `devmem` / `devmem2` / `dd` fallback |
 | `fix-touchscreen-gpio` | OpenRC boot service to run the fix at startup |
-| `probe-int-pin.sh` | Experiment: can pin 77 deliver real interrupts? Not yet run on hardware (Phase 15) |
 
 ### `archive/` — Dead Ends and Reference
 
@@ -852,7 +851,7 @@ The fundamental constraint: Claude Code could SSH into the tablet, run any comma
 
 ### 23 Dead Ends Before the Fix
 
-The [table above](#things-that-didnt-work-chronological) lists 23 distinct approaches that failed. Each was a reasonable hypothesis given the available information. The AI worked through driver layers (HID → I2C → GPIO → ACPI → MMIO registers), peeling back abstractions until it reached the hardware truth. The journey from "the HID driver is buggy" to "a single register bit is cleared" required crossing the entire software stack.
+The [table above](#things-that-didnt-work-chronological) lists 23 distinct approaches that failed. Each was a reasonable hypothesis given the available information. The AI worked through driver layers (HID → I2C → GPIO → ACPI → MMIO registers), peeling back abstractions until it reached the hardware truth. The journey from "the HID driver is buggy" to "the interrupt pin never changes" required crossing the entire software stack.
 
 ### The Windows Detour Was Not Wasted
 
@@ -868,7 +867,7 @@ On both Linux and Windows, every diagnostic tool said the touchscreen was proper
 - Linux: Driver bound, input devices created, GPIO claimed
 - Windows: Device Manager green checkmarks, no error codes
 
-But the hardware pad configuration was wrong at a level these tools don't inspect. **OS-level diagnostics operate on abstractions. Hardware bugs require hardware-level investigation.**
+But the problem sits at the pin, a level these tools don't inspect. **OS-level diagnostics operate on abstractions. Hardware bugs require hardware-level investigation.**
 
 ---
 
